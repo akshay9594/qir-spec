@@ -140,8 +140,8 @@ Any backend that supports capabilities 1–4, and as many of capabilities 5–7 
 it desires, is considered as supporting Pulse Profile programs. A target runtime
 must reject, before execution begins, any program that requires a capability the
 target backend does not support. Static analysis and verification tools should
-be able to determine (via module flags) which capabilities a given program requires so that this
-check can also be performed at compile-time.
+be able to determine (via module flags) which capabilities a given program
+requires so that this check can also be performed at compile-time.
 
 Capabilities 5–7 are most useful in conjunction with classical-computation or
 control-flow capabilities defined elsewhere in the QIR specification — for
@@ -207,7 +207,7 @@ requirement.:
 !8 = !{i64 1, i64 1, double 7.0e9, double 0.0}
 
 !qir.pulse.waveforms = !{!9}      ; single waveform
-; waveform 0, shape="gaussian", amplitude=2.0, standard deviation=8ns(8.0e-8 s), duration=32ns(3.2e-8 s)
+; waveform 0, shape="gaussian", amplitude=2.0, standard deviation=8ns(8.0e-9 s), duration=32ns(3.2e-8 s)
 !9 = !{i64 0, !"gaussian", double 2.0, double 8.0e-9, double 3.2e-8}
 
 ; global constants (labels for output recording)
@@ -404,26 +404,32 @@ references.
 
 ## Pulse-Runtime (Pulse-rt)
 
-The following Pulse runtime functions must be supported by all backends:
+The following runtime functions support the optional dynamic
+resource-management capabilities of this profile. A program may call a
+function only if the corresponding module flag is set to `true`. A backend
+that supports only the mandatory capabilities need not provide any of these
+functions.
 
-| Function                                      | Signature                                                 | Description                                                                                                                                                                                                                  |
-| --------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `__quantum__rt__pulse__get_port`              | `ptr(i64 %port_id)`                                       | Returns a reference to the hardware port identified by the target-defined integer `%port_id`.                                                                                                                                |
-| `__quantum__rt__pulse__create_frame`          | `ptr(ptr %port, double %frequency, double %phase)`        | Constructs a new frame bound to the port referenced by `%port`, with initial carrier frequency `%frequency (Hz)` and initial phase `%phase (radians)`, and returns a reference to it.                                        |
-| `__quantum__rt__pulse__waveform_gaussian`     | `ptr(double %amplitude, double %sigma, double %duration)` | Constructs a Gaussian-envelope waveform with peak amplitude `%amplitude`, standard deviation `%sigma (seconds)`, and total duration `%duration (seconds)`, centered at `%duration / 2`, and returns a reference to it.       |
-| `__quantum__rt__pulse__waveform_from_samples` | `ptr(ptr %samples, i64 %n_samples, double %sample_rate)`  | Constructs a waveform from `%n_samples` complex-valued IQ samples pointed to by `%samples`, discretized at the description sample rate `%sample_rate (Hz)`. The resulting envelope has duration `%n_samples / %sample_rate`. |
+| Function                                      | Signature                                                 | Capability (module flag)      | Description                                                                                                                                                                            |
+| --------------------------------------------- | --------------------------------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `__quantum__rt__pulse__get_port`              | `ptr(i64 %port_id)`                                       | `dynamic_port_management`     | Returns a reference to the hardware port identified by the target-defined integer `%port_id`.                                                                                          |
+| `__quantum__rt__pulse__release_port`          | `void(ptr %port)`                                         | `dynamic_port_management`     | Releases a port reference obtained from `__quantum__rt__pulse__get_port`.                                                                                                              |
+| `__quantum__rt__pulse__create_frame`          | `ptr(ptr %port, double %frequency, double %phase)`        | `dynamic_frame_management`    | Constructs a new frame bound to `%port`, with initial carrier frequency `%frequency` (Hz) and initial phase `%phase` (radians).                                                        |
+| `__quantum__rt__pulse__release_frame`         | `void(ptr %frame)`                                        | `dynamic_frame_management`    | Releases a frame constructed by `__quantum__rt__pulse__create_frame`.                                                                                                                  |
+| `__quantum__rt__pulse__waveform_gaussian`     | `ptr(double %amplitude, double %sigma, double %duration)` | `dynamic_waveform_management` | Constructs a Gaussian-envelope waveform with peak amplitude `%amplitude`, standard deviation `%sigma` (seconds) and total duration `%duration` (seconds), centered at `%duration / 2`. |
+| `__quantum__rt__pulse__waveform_from_samples` | `ptr(ptr %samples, i64 %n_samples, double %sample_rate)`  | `dynamic_waveform_management` | Constructs a waveform from `%n_samples` complex IQ samples at `%samples`, described at `%sample_rate` (Hz). The envelope has duration `%n_samples / %sample_rate`.                     |
+| `__quantum__rt__pulse__release_waveform`      | `void(ptr %waveform)`                                     | `dynamic_waveform_management` | Releases a waveform constructed by a `__quantum__rt__pulse__waveform_*` function.                                                                                                      |
 
-The above functions dynamically construct resources at runtime. Dynamic
-construction is indicated via the module flags: `dynamic_port_management`,
-`dynamic_frame_management`, `dynamic_waveform_management`. To reclaim the
-constructed or allocated resources, following resource release functions can be
-used:
+A backend that supports `dynamic_port_management` or
+`dynamic_frame_management` must provide all functions listed for that
+capability. A backend that supports `dynamic_waveform_management` must
+provide `__quantum__rt__pulse__release_waveform` and at least one of the
+`__quantum__rt__pulse__waveform_*` construction functions.
 
-```llvm
-declare void @__quantum__rt__pulse__release_port(ptr %port)
-declare void @__quantum__rt__pulse__release_frame(ptr %frame)
-declare void @__quantum__rt__pulse__release_waveform(ptr %waveform)
-```
+A target runtime must reject, before execution begins, any program that calls
+one of these functions while the corresponding module flag is absent or set to
+`false`, or that declares a waveform construction function the backend does
+not provide.
 
 ### Initialization Functions
 
@@ -480,14 +486,56 @@ behavior and purpose.
    unambiguous once Classical Instructions / Qubit-and-Result-usage-equivalent
    sections exist for Pulse Profile.
 
-2. This proposal currently requires the `%out_err` parameter of all
-   `__quantum__rt__pulse__*` construction functions to be passed as `ptr null`,
-   meaning a failed construction terminates program execution and no in-program
-   error inspection is supported. Supporting real error inspection would require
-   the caller to provide addressable storage for `%out_err`, which in turn
-   requires a memory capability not currently part of this proposal's optional
-   capabilities (see the QIR specification's optional Arrays capability for a
-   related precedent). Should this proposal (a) define such a capability now,
-   (b) explicitly defer it to a follow-up proposal once a concrete use case
-   demonstrates the need, or (c) omit the `%out_err` parameter from
-   `__quantum__rt__pulse__*` functions entirely until then?
+2. **Construction failure.** The behavior of a `__quantum__rt__pulse__*`
+   construction function that cannot be satisfied (e.g., an unknown
+   `%port_id`, a frequency outside the port's range, or a sample buffer that
+   exceeds waveform memory) is unspecified. Should such a failure terminate
+   execution with a non-zero exit code, should it be rejected ahead of
+   execution where the arguments are constant, or should in-program error
+   inspection be supported? The latter would require addressable storage for
+   an error value and hence a memory capability not currently part of this
+   proposal (see the optional Arrays capability for a related precedent).
+
+3. **Mapping resource IDs to `ptr` values.** The example identifies frame 0,
+   waveform 0, and result 0 all by `ptr null`, so the kind of resource a
+   pointer denotes is determined only by its parameter position. Should this
+   be stated normatively (one independent ID space per resource type,
+   `inttoptr (i64 N to ptr)` denoting ID `N`), and how does it interact with
+   the rule that two Port references are equal if and only if their pointer
+   values are equal, given that `__quantum__rt__pulse__get_port` may return a
+   pointer for a port that is also declared in metadata?
+
+4. **Static waveform metadata.** Only the `"gaussian"` entry of
+   `!qir.pulse.waveforms` is illustrated. Should this profile define a
+   normative set of shape names and parameter layouts (e.g., DRAG, Square),
+   leave shapes target-defined, and how should a sample-based waveform be
+   declared statically without the `dynamic_waveform_management` capability?
+
+5. **Physical units and hardware constraints.** Waveform amplitudes have no
+   defined unit or range (the example uses `2.0`). Should amplitudes be
+   normalized (e.g., `|amplitude| <= 1.0` relative to the port's full scale)?
+   Similarly, should the profile address target constraints such as minimum
+   waveform duration, sample-count granularity, and frequency limits, or leave
+   them to target-specific validation?
+
+6. **Frame and port concurrency.** The profile permits several frames to be
+   bound to the same port, but does not define what happens when their
+   operations overlap in time. Should overlapping plays on one port be summed,
+   rejected, or target-defined? Relatedly, does a frame's phase evolve with
+   its logical clock at the carrier frequency (i.e., is phase continuous
+   across `set_frequency`)?
+
+7. **Initialization semantics.** The required content of the Initialization
+   Functions section is open: what state must `__quantum__rt__initialize`
+   establish (e.g., frame clocks, frequencies and phases reset to their
+   metadata values), and does it apply to dynamically constructed resources?
+
+8. **Acquisition output.** `__quantum__qis__pulse__acquire__body` writes only
+   a classified bit. Should raw or integrated IQ data, or the choice of
+   integration kernel and discriminator, be expressible, and would this
+   require new output schemas?
+
+9. **Resource lifetime.** The behavior of using a reference after it has been
+   released, releasing a statically declared resource, or releasing the same
+   reference twice is unspecified. Should these be undefined behavior, a
+   runtime error, or rejected where statically detectable?
